@@ -14,6 +14,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -52,6 +53,29 @@ static socket_t create_socket_for_addrinfo(const udp_socket_config_t *config,
 		JLOG_WARN("UDP socket creation failed, errno=%d", sockerrno);
 		return INVALID_SOCKET;
 	}
+
+	// LOCAL PATCH (Wheatstone): pin outgoing/incoming traffic to a specific
+	// network interface when JUICE_BIND_DEVICE is set in the environment.
+	// Without this, on a multi-NIC host the kernel's destination-based
+	// routing can pick a different interface than where the bind_address
+	// lives, so a peer reflexive candidate from an off-subnet remote ends
+	// up as the selected pair and audio goes out the wrong NIC.  With
+	// SO_BINDTODEVICE the kernel returns ENETUNREACH for off-subnet
+	// destinations and libjuice marks those candidate pairs as failed.
+#if defined(__linux__) && defined(SO_BINDTODEVICE)
+	{
+		const char *bind_dev = getenv("JUICE_BIND_DEVICE");
+		if (bind_dev && *bind_dev) {
+			if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, bind_dev,
+			               (socklen_t)strlen(bind_dev)) < 0) {
+				JLOG_WARN("SO_BINDTODEVICE(%s) failed, errno=%d (need CAP_NET_RAW or root)",
+				          bind_dev, sockerrno);
+			} else {
+				JLOG_INFO("UDP socket bound to device %s via JUICE_BIND_DEVICE", bind_dev);
+			}
+		}
+	}
+#endif
 
 	// Listen on both IPv6 and IPv4
 	const sockopt_t disabled = 0;
